@@ -1502,7 +1502,7 @@ function downloadGupySample() {
 function renderSetupEquipe() {
   const ia = rh.data.ia_config || {
     provider: "auto", motor_ativo: "Motor Local + Leitura de Currículo", llm_ativa: false,
-    gemini_configurada: false, gemini_mask: "", gemini_model: "gemini-2.5-flash",
+    gemini_configurada: false, gemini_mask: "", gemini_model: "gemini-3.5-flash-lite",
     claude_configurada: false, claude_mask: "", claude_model: "claude-sonnet-4-20250514",
     openai_configurada: false, openai_mask: "", openai_model: "gpt-4o-mini",
   };
@@ -1575,12 +1575,12 @@ function renderSetupEquipe() {
           </div>
           <div class="field" style="margin-bottom:10px">
             <label>Chave API Gemini (aistudio.google.com/apikey)</label>
-            <input class="input mono" type="password" id="cfgGeminiKey" placeholder="AIzaSy...">
+            <input class="input mono" type="password" id="cfgGeminiKey" placeholder="AQ... ou AIzaSy...">
           </div>
           <div class="field">
             <label>Modelo Gemini</label>
             <select class="select" id="cfgGeminiModel">
-              ${["gemini-2.5-flash","gemini-2.0-flash","gemini-2.5-pro"].map(m=>`<option value="${m}" ${ia.gemini_model===m?"selected":""}>${m}</option>`).join("")}
+              ${["gemini-3.5-flash-lite","gemini-flash-lite-latest","gemini-3.5-flash"].map(m=>`<option value="${m}" ${ia.gemini_model===m?"selected":""}>${m}</option>`).join("")}
             </select>
           </div>
         </div>
