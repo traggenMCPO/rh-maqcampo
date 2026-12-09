@@ -743,7 +743,11 @@ async function applyBulkAction() {
 }
 
 // ===== FICHA DO CANDIDATO =====
-let cmState = { id: null, tab: "perfil", tplId: "", msgAssunto: "", msgBody: "", aiLoading: false, selectedEtapa: "", draftNota: 4, draftTxt: "" };
+let cmState = {
+  id: null, tab: "perfil", tplId: "", msgAssunto: "", msgBody: "", aiLoading: false,
+  selectedEtapa: "", draftNota: 4, draftTxt: "",
+  iaDecisao: "validado", iaNota: 4, iaRec: "Recomendo", iaObs: "", iaRegParecer: true,
+};
 function openCandidateModal(candId, tab = "perfil") {
   const c = rh.data.candidaturas.find(x => x.id === candId);
   if (!c) return;
@@ -751,12 +755,21 @@ function openCandidateModal(candId, tab = "perfil") {
   let tpl = rh.data.templates_msg[0];
   if (c.etapa === "Não Aprovado") tpl = rh.data.templates_msg.find(t => /negativo|encerramento|agradec/i.test(t.titulo + t.categoria)) || tpl;
   else if (c.etapa === "Aprovado" || c.etapa === "Contratação") tpl = rh.data.templates_msg.find(t => /aprova|proposta/i.test(t.titulo + t.categoria)) || tpl;
+  const ia = c.analise_ia;
+  const avH = ia?.avaliacao_humana || {};
+  const defaultNota = avH.nota_rh || (ia?.score_aderencia >= 75 ? 5 : ia?.score_aderencia >= 55 ? 4 : 3);
+  const defaultRec = avH.recomendacao_rh || (ia?.score_aderencia >= 75 ? "Recomendo" : ia?.score_aderencia >= 50 ? "Em avaliação" : "Não recomendo");
   cmState = {
     id: candId, tab, aiLoading: false,
     tplId: tpl?.id || "",
     msgAssunto: interpolateTemplate(tpl?.assunto || "", c, v),
     msgBody: interpolateTemplate(tpl?.corpo || "", c, v),
     selectedEtapa: c.etapa, draftNota: 4, draftTxt: "",
+    iaDecisao: avH.status && avH.status !== "pendente" ? avH.status : "validado",
+    iaNota: defaultNota,
+    iaRec: defaultRec,
+    iaObs: avH.observacao_rh || ia?.resumo_executivo || "",
+    iaRegParecer: true,
   };
   renderCandidateModal();
 }
@@ -779,9 +792,20 @@ function renderCandidateModal() {
     </div>
   ` : "";
 
+  const ia = c.analise_ia;
+  const avH = ia?.avaliacao_humana || null;
+  const iaStatus = avH?.status || (ia ? "pendente" : "nao_gerada");
+  const iaConfig = rh.data.ia_config || { motor_ativo: "Motor Local + Leitura de Currículo", llm_ativa: false };
+
   let body = "";
   if (cmState.tab === "perfil") {
-    const ia = c.analise_ia;
+    const iaBadge = !ia
+      ? `<span class="badge b-gray">Parecer prévio IA não gerado</span>`
+      : (iaStatus === "pendente"
+        ? `<span class="badge b-warn">Parecer IA pendente de avaliação humana</span>`
+        : (iaStatus === "desconsiderado"
+          ? `<span class="badge b-gray">Parecer IA desconsiderado por ${esc(avH.avaliado_por)}</span>`
+          : `<span class="badge b-green">Parecer IA validado por ${esc(avH.avaliado_por)}</span>`));
     body = `
       ${admissionBanner}
       <div class="cards-grid-2">
@@ -799,14 +823,15 @@ function renderCandidateModal() {
             <div><strong>Escolaridade:</strong> ${esc(c.escolaridade)}</div>
             <div><strong>Experiência:</strong> ${c.experiencia_anos} ano(s) · <strong>CNH:</strong> ${esc(c.cnh)}</div>
             <div><strong>Pretensão salarial:</strong> ${esc(c.pretensao)}</div>
+            <div><strong>Currículo anexado:</strong> ${c.tem_arquivo_pdf ? `<span class="badge b-green">${esc(c.curriculo_nome || "Arquivo anexado")}</span>` : `<span class="badge b-gray">Sem arquivo físico anexado</span>`}</div>
             <div><strong>Consentimento LGPD:</strong> Aceito em ${esc(c.lgpd?.aceito_em)} (Retenção até ${formatDateBR(c.lgpd?.retencao_ate)})</div>
           </div>
           <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--divider)">
-            <div style="font-size:11.5px;font-weight:700;color:var(--ink-3);text-transform:uppercase;margin-bottom:5px">Resumo profissional</div>
+            <div style="font-size:11.5px;font-weight:700;color:var(--ink-3);text-transform:uppercase;margin-bottom:5px">Resumo profissional preenchido</div>
             <p style="font-size:13.5px;color:var(--ink)">${esc(c.resumo)}</p>
           </div>
         </div>
-        <div class="card" style="padding:18px 20px">
+        <div class="card" style="padding:18px 20px;display:flex;flex-direction:column">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
             <h4 style="font-size:15px">Aderência aos Requisitos</h4>
             <span class="score-pill score-${ad.level}" style="font-size:13.5px">${ad.score}% · ${ad.label}</span>
@@ -814,16 +839,167 @@ function renderCandidateModal() {
           <div style="display:grid;gap:7px">
             ${ad.detalhes.map(d => `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12.5px;padding:7px 10px;background:var(--surface-subtle);border:1px solid var(--divider);border-radius:7px"><span>${esc(d.requisito)}</span><span class="badge ${d.status==="atende"?"b-green":d.status==="parcial"?"b-warn":"b-red"}">${d.status==="atende"?"Atende":d.status==="parcial"?"Parcial":"Gap"}</span></div>`).join("")}
           </div>
-          <button class="btn btn-gold btn-sm" style="width:100%;margin-top:14px" onclick="runAnaliseIA('${esc(c.id)}')" ${cmState.aiLoading?"disabled":""}>${IC.sparkles}<span>${cmState.aiLoading?"Analisando...":"Gerar análise prévia (Claude IA)"}</span></button>
-          ${ia ? `<div class="ai-box">
-            <div style="font-weight:700;font-size:13px;color:var(--ink);margin-bottom:5px">${esc(ia.origem || "Análise IA")}</div>
-            <p style="font-size:12.5px;color:var(--ink-2);margin-bottom:8px">${esc(ia.resumo_executivo)}</p>
-            <div style="font-size:12px;margin-bottom:4px"><strong>Pontos fortes:</strong> ${(ia.pontos_fortes||[]).map(esc).join("; ")}</div>
-            <div style="font-size:12px;margin-bottom:8px"><strong>Pontos de atenção:</strong> ${(ia.gaps_atencao||[]).map(esc).join("; ")}</div>
-            <div style="font-size:12px;background:var(--surface);padding:9px 11px;border-radius:7px;border:1px solid var(--border)"><strong>Perguntas sugeridas:</strong><ul style="margin:5px 0 0 16px">${(ia.perguntas_entrevista||[]).map(q=>`<li>${esc(q)}</li>`).join("")}</ul></div>
-          </div>` : ""}
+          <div class="ai-box" style="margin-top:auto;padding-top:14px">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+              <strong style="font-size:13px;color:var(--ink)">Parecer Prévio IA + Análise Curricular</strong>
+              ${iaBadge}
+            </div>
+            <p style="font-size:12.5px;color:var(--ink-2);margin-bottom:12px">
+              ${ia ? esc(ia.resumo_executivo) : `Avalia os dados preenchidos no formulário e o texto extraído do currículo anexado usando ${esc(iaConfig.motor_ativo)}, gerando um parecer prévio sujeito à avaliação humana.`}
+            </p>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <button class="btn btn-gold btn-sm" onclick="runAnaliseIA('${esc(c.id)}')" ${cmState.aiLoading?"disabled":""}>${IC.sparkles}<span>${cmState.aiLoading?"Analisando currículo e perfil...":(ia?"Regerar parecer prévio (IA)":"Gerar parecer prévio (IA)")}</span></button>
+              ${ia ? `<button class="btn btn-primary btn-sm" onclick="cmState.tab='ia';renderCandidateModal()">Abrir parecer e avaliação humana</button>` : ""}
+            </div>
+          </div>
         </div>
       </div>
+    `;
+  } else if (cmState.tab === "ia") {
+    const leitura = ia?.leitura_curriculo || {};
+    let govBanner = "";
+    if (ia) {
+      if (iaStatus === "pendente") {
+        govBanner = `<div class="alert alert-warn"><strong>Aguardando avaliação humana obrigatória:</strong> Este parecer prévio foi gerado por IA (${esc(ia.origem)}) como apoio à triagem. Revise as evidências abaixo e registre a validação humana do RH antes de tomar decisões de contratação.</div>`;
+      } else if (iaStatus === "validado" || iaStatus === "ajustado") {
+        govBanner = `<div class="alert alert-ok"><strong>Avaliação humana concluída (${iaStatus==="validado"?"Validado":"Validado com ajustes"}):</strong> Assinado por <strong>${esc(avH.avaliado_por)}</strong> em ${esc(avH.avaliado_em)} · Nota ${avH.nota_rh}/5 · ${esc(avH.recomendacao_rh)}.</div>`;
+      } else if (iaStatus === "desconsiderado") {
+        govBanner = `<div class="alert alert-info"><strong>Análise da IA desconsiderada pelo RH:</strong> Registrado por <strong>${esc(avH.avaliado_por)}</strong> em ${esc(avH.avaliado_em)}.</div>`;
+      }
+    }
+    const scoreIA = ia?.score_aderencia ?? ad.score;
+    const lvlIA = scoreIA >= 75 ? "high" : (scoreIA >= 50 ? "mid" : "low");
+
+    body = `
+      ${admissionBanner}
+      <div class="card" style="padding:16px 20px;margin-bottom:14px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+        <div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <strong style="font-size:14.5px">Análise Curricular e Parecer Prévio (IA)</strong>
+            <span class="badge ${iaConfig.llm_ativa?"b-green":"b-gray"}">Motor: ${esc(ia?.origem || iaConfig.motor_ativo)}</span>
+            ${ia ? `<span class="badge ${leitura.lido?"b-green":"b-warn"}">${leitura.lido ? `Currículo ${esc(leitura.tipo)} lido (${leitura.caracteres} chars)` : esc(leitura.tipo || "Sem anexo")}</span>` : ""}
+          </div>
+          <div style="font-size:12px;color:var(--ink-3);margin-top:4px">
+            LGPD: CPF, e-mail e telefones omitidos automaticamente antes de consultar LLMs externas · Decisão final sempre humana.
+            ${!iaConfig.llm_ativa ? ` <a href="#" onclick="event.preventDefault();closeModal();rh.tab='setup';render()" style="font-weight:600;text-decoration:underline">Configurar chave Gemini gratuita / Claude / ChatGPT no Setup</a>` : ""}
+          </div>
+        </div>
+        <button class="btn btn-gold btn-sm" onclick="runAnaliseIA('${esc(c.id)}')" ${cmState.aiLoading?"disabled":""}>${IC.sparkles}<span>${cmState.aiLoading?"Analisando formulário e currículo...":(ia?"Atualizar parecer prévio (IA)":"Gerar parecer prévio (IA)")}</span></button>
+      </div>
+
+      ${!ia ? `
+        <div class="card" style="padding:36px 24px;text-align:center">
+          <h4 style="font-size:16px;margin-bottom:8px">Nenhum parecer prévio gerado ainda</h4>
+          <p style="font-size:13.5px;color:var(--ink-2);max-width:560px;margin:0 auto 18px">
+            Ao clicar no botão abaixo, a IA analisa todos os campos preenchidos pelo candidato no formulário, extrai e lê o conteúdo completo do currículo anexado (PDF/DOCX), cruza com os requisitos da vaga <strong>${esc(v?.titulo||"")}</strong> e prepara um parecer prévio para sua avaliação humana.
+          </p>
+          <button class="btn btn-primary" onclick="runAnaliseIA('${esc(c.id)}')" ${cmState.aiLoading?"disabled":""}>${IC.sparkles}<span>${cmState.aiLoading?"Analisando...":"Gerar parecer prévio agora"}</span></button>
+        </div>
+      ` : `
+        ${govBanner}
+        ${ia.aviso_llm ? `<div class="alert alert-info" style="font-size:12.5px"><strong>Nota do motor:</strong> ${esc(ia.aviso_llm)}</div>` : ""}
+
+        <div class="ia-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:10px">
+            <h4 style="margin:0">1. Síntese Executiva e Recomendação Prévia</h4>
+            <span class="score-pill score-${lvlIA}" style="font-size:13.5px">${scoreIA}% · Aderência ${esc(ia.classificacao || "")}</span>
+          </div>
+          <p style="font-size:13.5px;color:var(--ink);line-height:1.6;margin-bottom:10px">${esc(ia.resumo_executivo)}</p>
+          <div style="font-size:12.5px;color:var(--ink-2);padding:10px 12px;background:var(--surface-subtle);border:1px solid var(--border);border-radius:8px">
+            <strong>Recomendação orientativa da IA:</strong> ${esc(ia.veredito_sugerido)}
+          </div>
+        </div>
+
+        <div class="ia-card">
+          <h4>2. Análise Curricular Prévia e Cruzamento (Formulário × Currículo)</h4>
+          <div style="font-size:12px;color:var(--ink-3);margin-bottom:10px">${esc(leitura.aviso || "")}</div>
+          <div class="cards-grid-2" style="gap:12px">
+            <div style="background:var(--surface-subtle);border:1px solid var(--border);border-radius:8px;padding:12px 14px">
+              <div style="font-size:11.5px;font-weight:700;color:var(--ink-3);text-transform:uppercase;margin-bottom:5px">Leitura do Currículo Anexado</div>
+              <p style="font-size:13px;color:var(--ink-2);line-height:1.55">${esc(ia.resumo_curriculo || "Análise baseada nos dados estruturados informados pelo candidato.")}</p>
+            </div>
+            <div style="background:var(--surface-subtle);border:1px solid var(--border);border-radius:8px;padding:12px 14px">
+              <div style="font-size:11.5px;font-weight:700;color:var(--ink-3);text-transform:uppercase;margin-bottom:5px">Consistência Formulário × Currículo</div>
+              <p style="font-size:13px;color:var(--ink-2);line-height:1.55">${esc(ia.consistencia_formulario_curriculo || "Dados consistentes para validação em entrevista.")}</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="cards-grid-2" style="margin-bottom:14px">
+          <div class="ia-card" style="margin-bottom:0">
+            <h4 style="color:var(--pos)">3. Pontos Fortes Identificados</h4>
+            <ul style="margin:0 0 0 18px;font-size:13px;color:var(--ink-2);display:grid;gap:6px">
+              ${(ia.pontos_fortes||[]).map(x=>`<li>${esc(x)}</li>`).join("")}
+            </ul>
+          </div>
+          <div class="ia-card" style="margin-bottom:0">
+            <h4 style="color:var(--warn)">4. Pontos de Atenção (Gaps a Validar)</h4>
+            <ul style="margin:0 0 0 18px;font-size:13px;color:var(--ink-2);display:grid;gap:6px">
+              ${(ia.gaps_atencao||[]).map(x=>`<li>${esc(x)}</li>`).join("")}
+            </ul>
+          </div>
+        </div>
+
+        <div class="ia-card">
+          <h4>5. Roteiro de Perguntas Sugeridas para Entrevista</h4>
+          <ol style="margin:0 0 0 18px;font-size:13px;color:var(--ink-2);display:grid;gap:6px">
+            ${(ia.perguntas_entrevista||[]).map(q=>`<li>${esc(q)}</li>`).join("")}
+          </ol>
+        </div>
+
+        <div class="ia-human-box">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px">
+            <div>
+              <h4 style="font-size:15px;color:var(--brand-dark)">Avaliação Humana do Recrutador (Obrigatória)</h4>
+              <div style="font-size:12.5px;color:var(--ink-2)">Assinado por <strong>${esc(rh.user.nome)}</strong> (${esc(rh.user.perfil)}) · Revise, ajuste se necessário e valide oficialmente o parecer prévio.</div>
+            </div>
+            <span class="badge ${iaStatus==="pendente"?"b-warn":(iaStatus==="desconsiderado"?"b-gray":"b-green")}">
+              ${iaStatus==="pendente"?"Pendente de validação":(iaStatus==="desconsiderado"?"Desconsiderado":"Validado pelo RH")}
+            </span>
+          </div>
+          <div class="form-grid">
+            <div class="field">
+              <label>Decisão sobre o parecer prévio da IA *</label>
+              <select class="select" id="iaDecisao" onchange="cmState.iaDecisao=this.value">
+                <option value="validado" ${cmState.iaDecisao==="validado"?"selected":""}>Validar parecer prévio da IA (concordo)</option>
+                <option value="ajustado" ${cmState.iaDecisao==="ajustado"?"selected":""}>Validar com ajustes do recrutador</option>
+                <option value="desconsiderado" ${cmState.iaDecisao==="desconsiderado"?"selected":""}>Desconsiderar parecer da IA (divergência técnica)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>Nota do Recrutador *</label>
+              <select class="select" id="iaNota" onchange="cmState.iaNota=Number(this.value)">
+                <option value="5" ${cmState.iaNota===5?"selected":""}>5 / 5 — Excelente aderência</option>
+                <option value="4" ${cmState.iaNota===4?"selected":""}>4 / 5 — Boa aderência</option>
+                <option value="3" ${cmState.iaNota===3?"selected":""}>3 / 5 — Regular / pontos a explorar</option>
+                <option value="2" ${cmState.iaNota===2?"selected":""}>2 / 5 — Abaixo do esperado</option>
+                <option value="1" ${cmState.iaNota===1?"selected":""}>1 / 5 — Não aderente à vaga</option>
+              </select>
+            </div>
+            <div class="field form-full">
+              <label>Recomendação oficial do RH</label>
+              <select class="select" id="iaRec" onchange="cmState.iaRec=this.value">
+                <option value="Recomendo" ${cmState.iaRec==="Recomendo"?"selected":""}>Recomendo avançar no processo</option>
+                <option value="Em avaliação" ${cmState.iaRec==="Em avaliação"?"selected":""}>Em avaliação / aprofundar na entrevista</option>
+                <option value="Não recomendo" ${cmState.iaRec==="Não recomendo"?"selected":""}>Não recomendo para esta vaga</option>
+              </select>
+            </div>
+            <div class="field form-full">
+              <label>Parecer oficial validado / Observações do Recrutador *</label>
+              <textarea class="textarea" id="iaObs" style="min-height:100px" oninput="cmState.iaObs=this.value" placeholder="Revise ou complemente o texto do parecer prévio antes de confirmar...">${esc(cmState.iaObs)}</textarea>
+            </div>
+            <div class="field form-full">
+              <label style="display:flex;align-items:center;gap:8px;font-size:13px;font-weight:500;cursor:pointer">
+                <input type="checkbox" id="iaRegPar" ${cmState.iaRegParecer?"checked":""} onchange="cmState.iaRegParecer=this.checked">
+                Registrar também na aba "Histórico, Pareceres e Etapas" e na Ficha PDF do candidato
+              </label>
+            </div>
+          </div>
+          <div style="margin-top:14px;display:flex;justify-content:flex-end;gap:10px">
+            <button class="btn btn-primary" onclick="confirmarAvaliacaoHumanaIA('${esc(c.id)}')">${IC.check}<span>Confirmar avaliação humana</span></button>
+          </div>
+        </div>
+      `}
     `;
   } else if (cmState.tab === "historico") {
     const etapasSel = getEtapasOficiais();
@@ -909,6 +1085,7 @@ function renderCandidateModal() {
         <div class="modal-body">
           <div class="tabs-bar">
             <button class="tab-btn ${cmState.tab==="perfil"?"active":""}" onclick="cmState.tab='perfil';renderCandidateModal()">${IC.user}<span>Perfil e Aderência</span></button>
+            <button class="tab-btn ${cmState.tab==="ia"?"active":""}" onclick="cmState.tab='ia';renderCandidateModal()">${IC.sparkles}<span>Parecer Prévio IA</span>${ia ? `<span class="ia-dot ${iaStatus==="pendente"?"ia-dot-warn":(iaStatus==="desconsiderado"?"ia-dot-gray":"ia-dot-ok")}"></span>` : ""}</button>
             <button class="tab-btn ${cmState.tab==="historico"?"active":""}" onclick="cmState.tab='historico';renderCandidateModal()">${IC.clock}<span>Histórico, Pareceres e Etapas (${c.pareceres.length})</span></button>
             <button class="tab-btn ${cmState.tab==="comunicacao"?"active":""}" onclick="cmState.tab='comunicacao';renderCandidateModal()">${IC.message}<span>WhatsApp / E-mail</span></button>
             <a class="btn btn-gold btn-sm" style="margin-left:auto" href="${esc(fichaPdfUrl)}" target="_blank">${IC.fileText}<span>Ficha PDF</span></a>
@@ -957,11 +1134,36 @@ async function decidirEtapa(cid, novaEtapa, iniciarAdm, abrirAgradecimento = fal
 }
 
 async function runAnaliseIA(cid) {
-  cmState.aiLoading = true; renderCandidateModal();
-  await apiOperacao("analisar_candidato_claude", { candidatura_id: cid });
+  cmState.aiLoading = true; cmState.tab = "ia"; renderCandidateModal();
+  const res = await apiOperacao("analisar_candidato_claude", { candidatura_id: cid });
   cmState.aiLoading = false;
-  await refreshData(true); renderCandidateModal();
-  showToast("Análise prévia de aderência atualizada.");
+  await refreshData(true);
+  const ia = res?.analise;
+  if (ia) {
+    cmState.iaDecisao = "validado";
+    cmState.iaNota = ia.score_aderencia >= 75 ? 5 : ia.score_aderencia >= 55 ? 4 : 3;
+    cmState.iaRec = ia.score_aderencia >= 75 ? "Recomendo" : ia.score_aderencia >= 50 ? "Em avaliação" : "Não recomendo";
+    cmState.iaObs = ia.resumo_executivo || "";
+  }
+  renderCandidateModal();
+  showToast(ia?.usou_llm ? `Parecer prévio gerado via ${ia.origem}. Aguardando avaliação humana.` : "Parecer prévio gerado (leitura curricular + aderência). Aguardando avaliação humana.");
+}
+
+async function confirmarAvaliacaoHumanaIA(cid) {
+  const decisao = document.getElementById("iaDecisao")?.value || cmState.iaDecisao;
+  const nota = Number(document.getElementById("iaNota")?.value || cmState.iaNota || 4);
+  const recomendacao = document.getElementById("iaRec")?.value || cmState.iaRec;
+  const texto_parecer = (document.getElementById("iaObs")?.value || cmState.iaObs || "").trim();
+  const registrar_como_parecer = !!document.getElementById("iaRegPar")?.checked;
+  if (!texto_parecer) { alert("Informe o texto do parecer validado ou a justificativa da avaliação humana."); return; }
+
+  const res = await apiOperacao("avaliar_parecer_ia", {
+    candidatura_id: cid, decisao, nota, recomendacao, texto_parecer, registrar_como_parecer,
+  });
+  if (res && res.ok === false) { alert(res.erro || "Não foi possível registrar a avaliação humana."); return; }
+  await refreshData(true);
+  renderCandidateModal();
+  showToast("Avaliação humana registrada e assinada no histórico do candidato.");
 }
 function selectTpl(tid) {
   const c = rh.data.candidaturas.find(x => x.id === cmState.id);
@@ -1298,9 +1500,15 @@ function downloadGupySample() {
 
 // --- 8. SETUP DA EMPRESA & EQUIPE ---
 function renderSetupEquipe() {
+  const ia = rh.data.ia_config || {
+    provider: "auto", motor_ativo: "Motor Local + Leitura de Currículo", llm_ativa: false,
+    gemini_configurada: false, gemini_mask: "", gemini_model: "gemini-2.5-flash",
+    claude_configurada: false, claude_mask: "", claude_model: "claude-sonnet-4-20250514",
+    openai_configurada: false, openai_mask: "", openai_model: "gpt-4o-mini",
+  };
   return `
     <div class="page-head">
-      <div><h2>Setup da empresa</h2><p>Gerencie acessos do departamento de RH, integração com o site e backup da base</p></div>
+      <div><h2>Setup da empresa</h2><p>Gerencie acessos do departamento de RH, motor de IA (Gemini / Claude / ChatGPT), integração e backup da base</p></div>
       <button class="btn btn-primary" onclick="openUserModal()">${IC.plus}<span>Adicionar usuário</span></button>
     </div>
 
@@ -1338,7 +1546,119 @@ function renderSetupEquipe() {
         </div>
       </div>
     </div>
+
+    <div class="card panel" style="margin-top:20px">
+      <div class="panel-head">
+        <div>
+          <h3>Motor de IA para Parecer Prévio e Análise Curricular</h3>
+          <p style="font-size:12.5px;color:var(--ink-3);margin-top:2px">Conecte Google Gemini (gratuito), Claude ou ChatGPT. CPF, e-mail e telefones são omitidos antes do envio e todos os pareceres exigem avaliação humana obrigatória.</p>
+        </div>
+        <span class="badge ${ia.llm_ativa?"b-green":"b-warn"}">Ativo: ${esc(ia.motor_ativo)}</span>
+      </div>
+
+      <div class="field" style="margin-bottom:16px">
+        <label>Provedor de IA utilizado na geração do parecer prévio</label>
+        <select class="select" id="cfgIaProv">
+          <option value="auto" ${ia.provider==="auto"?"selected":""}>Automático (Gemini → Claude → ChatGPT → Motor Local)</option>
+          <option value="gemini" ${ia.provider==="gemini"?"selected":""}>Google Gemini (Recomendado — plano gratuito disponível)</option>
+          <option value="claude" ${ia.provider==="claude"?"selected":""}>Claude — Anthropic</option>
+          <option value="openai" ${ia.provider==="openai"?"selected":""}>ChatGPT — OpenAI</option>
+          <option value="local" ${ia.provider==="local"?"selected":""}>Apenas Motor Local (sem chamadas externas)</option>
+        </select>
+      </div>
+
+      <div class="cards-grid-3" style="margin-bottom:16px">
+        <div class="card" style="padding:16px;background:var(--brand-soft);border-color:var(--brand-border);box-shadow:none">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:10px;flex-wrap:wrap">
+            <strong style="font-size:14px;color:var(--brand-dark)">Google Gemini</strong>
+            <span class="badge ${ia.gemini_configurada?"b-green":"b-gold"}">${ia.gemini_configurada ? `Configurada (${esc(ia.gemini_mask)})` : "Gratuito"}</span>
+          </div>
+          <div class="field" style="margin-bottom:10px">
+            <label>Chave API Gemini (aistudio.google.com/apikey)</label>
+            <input class="input mono" type="password" id="cfgGeminiKey" placeholder="AIzaSy...">
+          </div>
+          <div class="field">
+            <label>Modelo Gemini</label>
+            <select class="select" id="cfgGeminiModel">
+              ${["gemini-2.5-flash","gemini-2.0-flash","gemini-2.5-pro"].map(m=>`<option value="${m}" ${ia.gemini_model===m?"selected":""}>${m}</option>`).join("")}
+            </select>
+          </div>
+        </div>
+
+        <div class="card" style="padding:16px;background:var(--surface-subtle);box-shadow:none">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:10px;flex-wrap:wrap">
+            <strong style="font-size:14px">Claude (Anthropic)</strong>
+            <span class="badge ${ia.claude_configurada?"b-green":"b-gray"}">${ia.claude_configurada ? `Configurada (${esc(ia.claude_mask)})` : "Opcional"}</span>
+          </div>
+          <div class="field" style="margin-bottom:10px">
+            <label>Chave API Claude</label>
+            <input class="input mono" type="password" id="cfgClaudeKey" placeholder="sk-ant-api03-...">
+          </div>
+          <div class="field">
+            <label>Modelo Claude</label>
+            <select class="select" id="cfgClaudeModel">
+              ${["claude-sonnet-4-20250514","claude-3-5-sonnet-latest","claude-3-5-haiku-latest"].map(m=>`<option value="${m}" ${ia.claude_model===m?"selected":""}>${m}</option>`).join("")}
+            </select>
+          </div>
+        </div>
+
+        <div class="card" style="padding:16px;background:var(--surface-subtle);box-shadow:none">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:10px;flex-wrap:wrap">
+            <strong style="font-size:14px">ChatGPT (OpenAI)</strong>
+            <span class="badge ${ia.openai_configurada?"b-green":"b-gray"}">${ia.openai_configurada ? `Configurada (${esc(ia.openai_mask)})` : "Opcional"}</span>
+          </div>
+          <div class="field" style="margin-bottom:10px">
+            <label>Chave API OpenAI</label>
+            <input class="input mono" type="password" id="cfgOpenaiKey" placeholder="sk-proj-...">
+          </div>
+          <div class="field">
+            <label>Modelo ChatGPT</label>
+            <select class="select" id="cfgOpenaiModel">
+              ${["gpt-4o-mini","gpt-4o","gpt-4.1-mini"].map(m=>`<option value="${m}" ${ia.openai_model===m?"selected":""}>${m}</option>`).join("")}
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+        <div style="font-size:12px;color:var(--ink-3)">No Render (nuvem): cadastre <code class="mono">GEMINI_API_KEY</code> em <strong>Render → Environment</strong> para a chave permanecer ativa após reinícios.</div>
+        <div style="display:flex;gap:8px">
+          <button class="btn" onclick="testarConfigIA()">${IC.sparkles}<span>Testar conexão IA</span></button>
+          <button class="btn btn-primary" onclick="salvarConfigIA()">Salvar configuração de IA</button>
+        </div>
+      </div>
+    </div>
   `;
+}
+
+async function salvarConfigIA() {
+  const payload = {
+    provider: document.getElementById("cfgIaProv").value,
+    gemini_model: document.getElementById("cfgGeminiModel").value,
+    claude_model: document.getElementById("cfgClaudeModel").value,
+    openai_model: document.getElementById("cfgOpenaiModel").value,
+  };
+  const gk = document.getElementById("cfgGeminiKey").value.trim();
+  const ck = document.getElementById("cfgClaudeKey").value.trim();
+  const ok = document.getElementById("cfgOpenaiKey").value.trim();
+  if (gk) payload.gemini_api_key = gk;
+  if (ck) payload.claude_api_key = ck;
+  if (ok) payload.openai_api_key = ok;
+  const res = await apiOperacao("salvar_config_ia", payload);
+  if (res && res.ok) {
+    showToast(`Configuração salva. Motor ativo: ${res.ia_config?.motor_ativo || "OK"}.`);
+    await refreshData(true);
+  } else {
+    alert(res?.erro || "Erro ao salvar configuração de IA.");
+  }
+}
+
+async function testarConfigIA() {
+  const prov = document.getElementById("cfgIaProv").value;
+  showToast("Testando conexão com o motor de IA...");
+  const res = await apiOperacao("testar_conexao_ia", { provider: prov });
+  if (res && res.ok) alert(res.mensagem || "Conexão validada com sucesso.");
+  else alert(res?.erro || "Falha ao conectar com a LLM.");
 }
 
 function openUserModal() {
